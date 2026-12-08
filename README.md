@@ -1,6 +1,6 @@
 # ai-vps-installer
 
-Your own private ChatGPT-style AI on a VPS, in one command. The script looks at the server (CPU, RAM, GPU), picks the best open model that fits, installs [Ollama](https://ollama.com) and [Open WebUI](https://openwebui.com), downloads and tunes the model, puts it behind automatic HTTPS and creates your admin account.
+Your own private ChatGPT-style AI on a VPS, in one command. The script looks at the server (CPU, RAM, GPU), picks the best open model that fits and answers fast enough, installs [Ollama](https://ollama.com) and [Open WebUI](https://openwebui.com), downloads and tunes the model, puts it behind automatic HTTPS and creates your admin account.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ACL-Cloud/ai-vps-installer/main/install.sh | sudo bash
@@ -23,29 +23,47 @@ curl -fsSL https://raw.githubusercontent.com/ACL-Cloud/ai-vps-installer/main/ins
   ✓ GPU : none, the model runs on the CPU
 
 ==> Model
-  ✓ qwen3.5:4b  (Qwen 3.5 4B, catalogue 2026-12-08)
-  ✓ download ~3 GB, context 8192 tokens, fine on CPU, a few words per second
+  ✓ gemma3:1b  (Gemma 3 1B, catalogue 2026-12-08)
+  ✓ download ~1 GB, context 32768 tokens, about 18 tokens/s expected (measured after the download)
+  ✓ target : 15 tokens/s (change with --speed N)
 ```
 
 ## How the model is chosen
 
-The installer computes the memory left for the model (RAM minus about 1.8 GB for the system and Open WebUI, or 92% of VRAM on a GPU) and takes the first model of the list that fits with its context cache:
+Speed first. A chat that writes 15 tokens per second or more feels instant; one that writes 5 feels broken, even if the model is smarter. So the installer:
 
-| Server RAM (no GPU) | Model | Download |
-|---|---|---|
-| 2 to 5 GB | `qwen3.5:0.8b` | 1.2 GB |
-| 6 GB | `qwen3.5:2b` | 2.7 GB |
-| 8 GB | `qwen3.5:4b` | 3.3 GB |
-| 12 to 16 GB | `qwen3.5:9b` | 6.6 GB |
-| 20 GB | `gpt-oss:20b` (MoE) | 14 GB |
-| 24 GB | `qwen3:30b-a3b` (MoE) | 19 GB |
-| 32 GB and more | `qwen3.6:35b-a3b` (MoE) | 23 GB |
+1. keeps the models that fit in memory (RAM minus about 1.8 GB for the system and Open WebUI, or 92% of VRAM on a GPU),
+2. estimates the speed of each one from the CPU (cores, AVX2) or the GPU, and takes the best model expected to reach the target, **15 tokens/s** by default,
+3. downloads it, **measures the real speed** on your server, and steps down to a lighter model if it is under 80% of the target.
 
-On CPU, mixture-of-experts (MoE) models are preferred: they only read 3 to 4 billion parameters per word, so a 30B MoE answers about as fast as a 4B dense model while being much smarter. Dense models above 10B are skipped on CPU because they answer too slowly. With 2 cores or fewer, the installer stays at 4B.
+The list favours small recent models with a plain transformer architecture (Qwen 3, Gemma 3): on CPUs without AVX2 they are several times faster than hybrid designs of the same size.
 
-With an NVIDIA GPU (driver installed) or an AMD GPU (ROCm), the list goes up to `qwen3.6:27b`, `gpt-oss:120b` and `qwen3.5:122b-a10b` depending on VRAM, and the NVIDIA Container Toolkit is installed for you.
+Measured on the test VM (4 cores of a Xeon E5-2690, no AVX2, DDR3: a slow case), generation speed in tokens/s:
 
-You can always choose: `--model gemma4:12b`, add more with `--add-model deepseek-r1:7b`, or later `ai-ctl pull <model>`. Any tag from [ollama.com/library](https://ollama.com/library) works.
+| Model | Download | 4 cores | 2 cores |
+|---|---|---|---|
+| `gemma3:270m` | 0.3 GB | 48 | 33 |
+| `qwen3:0.6b` | 0.5 GB | 27 | 17 |
+| `gemma3:1b` | 0.8 GB | 19 | 11 |
+| `qwen3:1.7b` | 1.4 GB | 12 | 7 |
+| `llama3.2:1b` | 1.3 GB | 14 | 10 |
+| `qwen3.5:0.8b` | 1.2 GB | 8 | 8 |
+| `qwen3.5:4b` | 3.3 GB | 6 | |
+
+What it picks with the default target (15 tokens/s):
+
+| Server | Model |
+|---|---|
+| 2 cores, no AVX2 | `qwen3:0.6b` |
+| 4 cores, no AVX2 | `gemma3:1b` |
+| 4 cores with AVX2, or 8 cores without | `qwen3:1.7b` |
+| 8 cores with AVX2, 16 GB | `qwen3:4b` |
+| 16+ cores with AVX2, 32 GB+ | `qwen3.6:35b-a3b` (MoE, 3B active) |
+| NVIDIA / AMD GPU | up to `qwen3.6:27b`, `gpt-oss:120b`, `qwen3.5:122b-a10b` depending on VRAM |
+
+Want it faster? `--speed 40` takes a lighter model. Smarter and slower? `--speed 8`, or `--speed 0` for the biggest model that fits. Or choose yourself: `--model qwen3:4b` (no speed check), add more with `--add-model deepseek-r1:7b`, or later `ai-ctl pull <model>`. Any tag from [ollama.com/library](https://ollama.com/library) works, and every downloaded model shows up in Open WebUI.
+
+With an NVIDIA GPU (driver installed) the NVIDIA Container Toolkit is installed for you; AMD GPUs use the ROCm build of Ollama.
 
 ## What it sets up
 
@@ -53,7 +71,7 @@ You can always choose: `--model gemma4:12b`, add more with `--add-model deepseek
 - **Open WebUI** (pinned) connected to Ollama, with your model as the default, sign-up closed, telemetry off. The admin account is created at first start; its password is written to `/root/ai-vps-credentials.txt` (mode 600) and removed from the configuration once the login works.
 - **Caddy** in `/opt/edge-proxy` for HTTPS with Let's Encrypt, on your domain or on a free `ai.<ip>.sslip.io` name. Shared with [n8n-installer](https://github.com/ACL-Cloud/n8n-installer).
 - A **swap file** (4 GB) on servers under 8 GB of RAM without swap, after asking.
-- A **test answer** from the model before finishing, so you know it really runs.
+- A **test answer** and a speed measurement before finishing, so you know it really runs, and how fast.
 
 ## Daily use
 
@@ -61,7 +79,7 @@ You can always choose: `--model gemma4:12b`, add more with `--add-model deepseek
 sudo ai-ctl status            # containers, loaded model, RAM, disk
 sudo ai-ctl models            # downloaded models
 sudo ai-ctl pull gemma4:12b   # add a model, it shows up in Open WebUI
-sudo ai-ctl rm qwen3.5:2b
+sudo ai-ctl rm qwen3:0.6b
 sudo ai-ctl update            # latest Ollama and Open WebUI, chats and models kept
 sudo ai-ctl logs
 sudo ai-ctl uninstall         # keeps models and chats; --purge deletes them
@@ -76,7 +94,7 @@ Open WebUI gives you an OpenAI-compatible API protected by keys: Settings > Acco
 ```bash
 curl https://your-domain/api/chat/completions \
   -H "Authorization: Bearer sk-..." -H "Content-Type: application/json" \
-  -d '{"model":"gpt-oss:20b","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"gemma3:1b","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
@@ -87,7 +105,8 @@ On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
 |---|---|---|
 | `--domain NAME` | `ai.<ip>.sslip.io` | Domain pointing to the server |
 | `--email ADDRESS` | `admin@<domain>` | Admin login, also Let's Encrypt notices |
-| `--model TAG` | best that fits | Main model |
+| `--speed N` | 15 | Target speed in tokens/s; 0 = biggest model that fits |
+| `--model TAG` | best that fits | Main model, no speed check |
 | `--add-model TAG` | | Extra model, repeatable |
 | `--ctx N` | from free memory | Context window in tokens |
 | `--cpu` | GPU if found | Ignore the GPU |
@@ -107,7 +126,11 @@ On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
 
 ## FAQ
 
-**How fast is it without a GPU?** Measured on the test VM above (4 cores of a Xeon E5-2690, no AVX2, a slow case): `qwen3.5:4b` writes 6 tokens per second, `qwen3.5:0.8b` 8. Recent CPUs with AVX2 or AVX-512 and more cores are clearly faster, and MoE models (`gpt-oss:20b`, `qwen3:30b-a3b`) read only 3 to 4 billion parameters per word, so they run at about the speed of a 4B dense model. Good enough for chat, summaries and code questions; a GPU is what makes long answers instant.
+**How fast is it without a GPU?** See the table above: on a slow 4-core CPU without AVX2, a 1B model writes about 19 tokens per second and a 4B model about 6. Speed depends mostly on memory bandwidth and the size of the model, so recent CPUs with AVX2 or AVX-512, more cores and DDR5 go clearly faster. The installer measures it on your server and prints it at the end.
+
+**Is a 1B model useful?** For chat, rewriting, summaries, translation, short code questions and n8n automations (classify, extract, reply), yes. For long reasoning, take a bigger model with `--speed 5` or a GPU.
+
+**Which languages does it speak?** The Open WebUI interface follows each user's browser language (more than 50 languages, changeable in Settings > General). The models in the list are multilingual: Gemma 3 covers 140 languages and Qwen 3 119, so they answer in the language you write in. Each release is tested with questions in English, French, Spanish, German, Italian and Portuguese. The installer itself talks English or French (`--lang`).
 
 **My GPU is not detected.** Install the NVIDIA driver (`nvidia-smi` must work) or ROCm, reboot, and run the installer again: it keeps your settings and switches to the GPU.
 
@@ -121,15 +144,15 @@ On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
 bash -n install.sh && shellcheck install.sh
 ```
 
-Each release is installed on a fresh Debian 13 VM next to [n8n-installer](https://github.com/ACL-Cloud/n8n-installer): `--plan`, a full install, a test answer, a chat through the Open WebUI API, n8n reaching Ollama, re-runs, `ai-ctl status` and `uninstall`.
+Each release is installed on a fresh Debian 13 VM next to [n8n-installer](https://github.com/ACL-Cloud/n8n-installer): `--plan`, a full install, the speed test and the step-down to a lighter model, answers in six languages, a chat through the Open WebUI API, n8n reaching Ollama, re-runs, `ai-ctl status` and `uninstall`.
 
 ## Contributing
 
-The model list is at the top of `install.sh` (`CPU_MODELS`, `GPU_MODELS`): new open models come out every month, pull requests that update it with measured speeds are the most useful. Keep `shellcheck` clean and messages in English and French (`T "..." "..."`). Ideas go to [Discussions](https://github.com/ACL-Cloud/ai-vps-installer/discussions).
+The model list is at the top of `install.sh` (`CPU_MODELS`, `GPU_MODELS`, with the MB read per token used for the speed estimate): new open models come out every month, pull requests that update it with measured speeds (`ai-ctl` prints them) are the most useful. Keep `shellcheck` clean and messages in English and French (`T "..." "..."`). Ideas go to [Discussions](https://github.com/ACL-Cloud/ai-vps-installer/discussions).
 
 ## Hosting
 
-Need a server for it? This installer is tested on [ACLClouds AI VPS](https://aclclouds.com/en/vps/llm?utm_source=github&utm_campaign=ai-vps-installer); the 8 GB plan runs `qwen3.5:4b`, the 16 GB plan `qwen3.5:9b`, and n8n fits next to either.
+Need a server for it? This installer is tested on [ACLClouds AI VPS](https://aclclouds.com/en/vps/llm?utm_source=github&utm_campaign=ai-vps-installer); small plans run a 1B model at chat speed, and n8n fits next to it.
 
 ## License
 

@@ -15,7 +15,7 @@
 
 set -Eeuo pipefail
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 REPO_URL="https://github.com/ACL-Cloud/ai-vps-installer"
 ABOUT_URL="https://aclclouds.com/en/vps/llm?utm_source=github&utm_medium=cli&utm_campaign=ai-vps-installer"
 CATALOG_DATE="2026-12-08"
@@ -37,6 +37,7 @@ MODEL=""
 MODEL_FROM_USER=0
 EXTRA_MODELS=()
 CTX=""
+SPEED=15
 GPU_MODE=auto
 NO_PROXY=0
 ASSUME_YES=0
@@ -45,30 +46,36 @@ UI_LANG=""
 PURGE=0
 OLLAMA_VERSION=""
 WEBUI_VERSION=""
+MEASURED_TPS=""
 
 # -------------------------------------------------------------- model catalogue
-# tag | download size in MB (Q4) | kind (dense/moe) | label
-# Updated $CATALOG_DATE from ollama.com/library. Ordered best first: the
-# installer takes the first one that fits.
+# tag | download MB (Q4) | MB read per token (active weights) | label
+# Ordered best first. The installer takes the first model that fits in memory
+# AND is expected to write at least --speed tokens/s (default 15), then
+# measures the real speed after the download and steps down if needed.
+# Small recent models with a plain transformer architecture (Qwen 3, Gemma 3)
+# are much faster on CPU than hybrid ones (Qwen 3.5, LFM, ternary) when the
+# CPU has no AVX2. Measured speeds: README.md.
 CPU_MODELS=(
-  "qwen3.6:35b-a3b|23000|moe|Qwen 3.6 35B-A3B (MoE, 3B active: fast on CPU)"
-  "qwen3:30b-a3b|19000|moe|Qwen 3 30B-A3B (MoE, 3B active)"
-  "gpt-oss:20b|14000|moe|gpt-oss 20B (MoE, 3.6B active)"
-  "qwen3.5:9b|6600|dense|Qwen 3.5 9B"
-  "qwen3.5:4b|3300|dense|Qwen 3.5 4B"
-  "qwen3.5:2b|2700|dense|Qwen 3.5 2B"
-  "qwen3.5:0.8b|1200|dense|Qwen 3.5 0.8B"
+  "qwen3.6:35b-a3b|23000|2000|Qwen 3.6 35B-A3B (MoE, 3B active)"
+  "gpt-oss:20b|14000|2400|gpt-oss 20B (MoE, 3.6B active)"
+  "qwen3:8b|5200|5200|Qwen 3 8B"
+  "qwen3:4b|2600|2600|Qwen 3 4B"
+  "qwen3:1.7b|1400|1400|Qwen 3 1.7B"
+  "gemma3:1b|815|815|Gemma 3 1B"
+  "qwen3:0.6b|523|523|Qwen 3 0.6B"
+  "gemma3:270m|292|292|Gemma 3 270M (very small, simple tasks)"
 )
 GPU_MODELS=(
-  "qwen3.5:122b-a10b|81000|moe|Qwen 3.5 122B-A10B"
-  "gpt-oss:120b|65000|moe|gpt-oss 120B"
-  "qwen3.6:35b-a3b|23000|moe|Qwen 3.6 35B-A3B"
-  "qwen3.6:27b|18000|dense|Qwen 3.6 27B"
-  "gpt-oss:20b|14000|moe|gpt-oss 20B"
-  "gemma4:12b|7700|dense|Gemma 4 12B"
-  "qwen3.5:9b|6600|dense|Qwen 3.5 9B"
-  "qwen3.5:4b|3300|dense|Qwen 3.5 4B"
-  "qwen3.5:2b|2700|dense|Qwen 3.5 2B"
+  "qwen3.5:122b-a10b|81000|6000|Qwen 3.5 122B-A10B"
+  "gpt-oss:120b|65000|3500|gpt-oss 120B"
+  "qwen3.6:35b-a3b|23000|2000|Qwen 3.6 35B-A3B"
+  "qwen3.6:27b|18000|18000|Qwen 3.6 27B"
+  "gpt-oss:20b|14000|2400|gpt-oss 20B"
+  "gemma4:12b|7700|7700|Gemma 4 12B"
+  "qwen3:8b|5200|5200|Qwen 3 8B"
+  "qwen3:4b|2600|2600|Qwen 3 4B"
+  "qwen3:1.7b|1400|1400|Qwen 3 1.7B"
 )
 
 # -------------------------------------------------------------- i18n / output
@@ -113,6 +120,7 @@ $(T "Install options" "Options d'installation"):
   --email ADDRESS      $(T "admin login e-mail, also used for Let's Encrypt notices" "e-mail de connexion admin, aussi pour les avis Let's Encrypt")
   --model TAG          $(T "Ollama model to install (default: the best that fits, see --plan)" "modèle Ollama à installer (défaut : le meilleur qui tient, voir --plan)")
   --add-model TAG      $(T "also download this model (repeatable)" "télécharge aussi ce modèle (répétable)")
+  --speed N            $(T "target speed in tokens/s (default 15, 0 = biggest model that fits)" "vitesse visée en tokens/s (défaut 15, 0 = le plus gros modèle qui tient)")
   --ctx N              $(T "context window in tokens (default: from free memory)" "fenêtre de contexte en tokens (défaut : selon la mémoire libre)")
   --cpu                $(T "ignore the GPU" "ignore le GPU")
   --no-proxy           $(T "no Caddy: Open WebUI on 127.0.0.1:3000 behind your own proxy" "sans Caddy : Open WebUI sur 127.0.0.1:3000 derrière votre proxy")
@@ -143,6 +151,7 @@ parse_args() {
       --model) MODEL=${2:?}; MODEL_FROM_USER=1; shift ;;
       --add-model) EXTRA_MODELS+=("${2:?}"); shift ;;
       --ctx) CTX=${2:?}; shift ;;
+      --speed) SPEED=${2:?}; shift ;;
       --cpu) GPU_MODE=cpu ;;
       --no-proxy) NO_PROXY=1 ;;
       --swap) SWAP_SIZE=${2:?}; shift ;;
@@ -165,6 +174,7 @@ parse_args() {
     shift
   done
   [[ -z $CTX || $CTX =~ ^[0-9]+$ ]] || die "--ctx: number expected"
+  [[ $SPEED =~ ^[0-9]+$ ]] || die "--speed: number expected"
   [[ -z $MODEL || $MODEL =~ ^[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+)?$ ]] || die "invalid model name: $MODEL"
 }
 
@@ -264,39 +274,56 @@ budget_mb() {
 # need_mb SIZE: model file + q8_0 KV cache for 8k context + runtime buffers.
 need_mb() { echo $(( $1 * 110 / 100 + 500 )); }
 
+# entry_field TAG N: field N (1-based) of TAG in the catalogue.
+entry_field() {
+  local entry
+  for entry in "${CPU_MODELS[@]}" "${GPU_MODELS[@]}"; do
+    [[ ${entry%%|*} == "$1" ]] && { cut -d'|' -f"$2" <<<"$entry"; return; }
+  done
+}
+model_size_mb() { local v; v=$(entry_field "$1" 2); echo "${v:-0}"; }
+model_label() { local v; v=$(entry_field "$1" 4); echo "${v:-$1}"; }
+on_gpu() { [[ $GPU_KIND == nvidia || $GPU_KIND == amd ]]; }
+
+# est_tps TAG: expected tokens/s. Generation reads the active weights once per
+# token, so speed is about (memory bandwidth) / (MB read per token). Measured
+# on a 4-core Xeon E5-2690 without AVX2: about 15000 / MB (gemma3:1b 19 tok/s,
+# qwen3:0.6b 27, gemma3:270m 48). More cores and AVX2 help, a GPU much more.
+est_tps() {
+  local active; active=$(entry_field "$1" 3)
+  [[ -n $active ]] || { echo 0; return; }
+  if on_gpu; then echo $(( 400000 / active )); return; fi
+  awk -v a="$active" -v c="$CORES" -v x="${AVX2:-0}" 'BEGIN {
+    if (c > 16) c = 16
+    f = (c / 4) ^ 0.6; if (x) f *= 2
+    printf "%d", 15000 / a * f }'
+}
+
+# Models of the list for this machine, best first.
+model_list() { if on_gpu; then printf '%s\n' "${GPU_MODELS[@]}"; else printf '%s\n' "${CPU_MODELS[@]}"; fi; }
+
+# fits TAG: model + context cache fit in the memory left.
+fits() { (( $(need_mb "$(model_size_mb "$1")") <= $(budget_mb) )); }
+
 pick_model() {
-  local budget entry tag size kind
-  budget=$(budget_mb)
-  local -a list
-  if [[ $GPU_KIND == nvidia || $GPU_KIND == amd ]]; then list=("${GPU_MODELS[@]}"); else list=("${CPU_MODELS[@]}"); fi
-  for entry in "${list[@]}"; do
-    IFS='|' read -r tag size kind _ <<<"$entry"
-    # On CPU, dense models above ~10B answer too slowly to be pleasant.
-    if [[ $GPU_KIND != nvidia && $GPU_KIND != amd ]]; then
-      [[ $kind == dense && $size -gt 7000 ]] && continue
-      (( CORES <= 2 && size > 3500 )) && continue
-    fi
-    if (( $(need_mb "$size") <= budget )); then echo "$tag"; return; fi
-  done
-  echo "qwen3.5:0.8b"
+  local tag last=""
+  while IFS='|' read -r tag _; do
+    fits "$tag" || continue
+    last=$tag
+    (( SPEED == 0 || $(est_tps "$tag") >= SPEED )) && { echo "$tag"; return; }
+  done < <(model_list)
+  # Nothing reaches the target: the fastest model that fits.
+  echo "${last:-gemma3:270m}"
 }
 
-model_size_mb() {
-  local entry tag size
-  for entry in "${CPU_MODELS[@]}" "${GPU_MODELS[@]}"; do
-    IFS='|' read -r tag size _ <<<"$entry"
-    [[ $tag == "$1" ]] && { echo "$size"; return; }
-  done
-  echo 0
-}
-
-model_label() {
-  local entry tag label
-  for entry in "${CPU_MODELS[@]}" "${GPU_MODELS[@]}"; do
-    IFS='|' read -r tag _ _ label <<<"$entry"
-    [[ $tag == "$1" ]] && { echo "$label"; return; }
-  done
-  echo "$1"
+# next_faster TAG: the next model of the list after TAG that fits.
+next_faster() {
+  local tag seen=0
+  while IFS='|' read -r tag _; do
+    (( seen )) && fits "$tag" && { echo "$tag"; return 0; }
+    [[ $tag == "$1" ]] && seen=1
+  done < <(model_list)
+  return 1
 }
 
 # Context window: bigger when memory allows. KV cache is q8_0 (about half of f16).
@@ -311,16 +338,11 @@ pick_ctx() {
   else echo 4096; fi
 }
 
-speed_hint() { # rough tokens/s class for the summary
-  local size kind entry tag
-  size=$(model_size_mb "$1"); kind=dense
-  for entry in "${CPU_MODELS[@]}" "${GPU_MODELS[@]}"; do IFS='|' read -r tag _ kind _ <<<"$entry"; [[ $tag == "$1" ]] && break; done
-  if [[ $GPU_KIND == nvidia || $GPU_KIND == amd ]]; then T "fast (GPU)" "rapide (GPU)"; return; fi
-  local active=$size
-  [[ $kind == moe ]] && active=2500
-  if (( active <= 2000 )); then T "quick on CPU" "rapide sur CPU"
-  elif (( active <= 4000 )); then T "fine on CPU, a few words per second" "correct sur CPU, quelques mots par seconde"
-  else T "slow on CPU: a GPU or more cores help" "lent sur CPU : un GPU ou plus de cœurs aident"; fi
+speed_hint() {
+  local t; t=$(est_tps "$1")
+  (( t > 0 )) || return 0
+  if on_gpu; then T "fast (GPU)" "rapide (GPU)"; return; fi
+  T "about $t tokens/s expected (measured after the download)" "environ $t tokens/s attendus (mesuré après le téléchargement)"
 }
 
 show_plan() {
@@ -336,7 +358,8 @@ show_plan() {
   step "$(T "Model" "Modèle")"
   ok "$m  ($(model_label "$m"), $(T "catalogue" "catalogue") $CATALOG_DATE)$( ((MODEL_FROM_USER)) && T " (chosen with --model)" " (choisi avec --model)")"
   local size; size=$(model_size_mb "$m")
-  (( size > 0 )) && ok "$(T "download" "téléchargement") ~$(( size / 1000 )) GB, $(T "context" "contexte") $(pick_ctx "$m") tokens, $(speed_hint "$m")"
+  (( size > 0 )) && ok "$(T "download" "téléchargement") ~$(( (size + 500) / 1000 )) GB, $(T "context" "contexte") $(pick_ctx "$m") tokens, $(speed_hint "$m")"
+  (( MODEL_FROM_USER || SPEED == 0 )) || ok "$(T "target" "objectif") : $SPEED tokens/s ($(T "change with --speed N" "modifiable avec --speed N"))"
   (( size > 0 && $(need_mb "$size") > $(budget_mb) )) && warn "$(T "this model needs more memory than is free: it will be slow or fail to load" "ce modèle demande plus de mémoire que disponible : il sera lent ou ne chargera pas")"
   (( RAM_MB < 3500 )) && warn "$(T "with less than 4 GB of RAM only very small models fit; answers stay basic" "avec moins de 4 Go de RAM seuls de très petits modèles tiennent ; les réponses restent simples")"
   return 0
@@ -644,7 +667,7 @@ EOF
   fi
   ok "$(T "Caddy answers on ports 80 and 443" "Caddy répond sur les ports 80 et 443")"
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow 80/tcp >>"$LOG_FILE"; ufw allow 443/tcp >>"$LOG_FILE"; ufw allow 443/udp >>"$LOG_FILE"; ok "UFW : 80, 443"
+    { ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 443/udp; } >>"$LOG_FILE"; ok "UFW : 80, 443"
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd -q --permanent --add-service=http --add-service=https; firewall-cmd -q --reload; ok "firewalld : http, https"
   fi
@@ -673,18 +696,55 @@ pull_model() { # pull_model TAG
   ok "$1"
 }
 
+# measure_tps TAG: real generation speed in tokens/s (0 if it failed).
+measure_tps() {
+  local out n d
+  out=$(curl -fsS --max-time 900 http://127.0.0.1:11434/api/generate \
+        -d "{\"model\":\"$1\",\"prompt\":\"Write four short sentences about the sea.\",\"stream\":false,\"think\":false,\"options\":{\"num_predict\":96,\"temperature\":0}}" 2>>"$LOG_FILE") || { echo 0; return; }
+  n=$(sed -n 's/.*"eval_count":\([0-9]*\).*/\1/p' <<<"$out")
+  d=$(sed -n 's/.*"eval_duration":\([0-9]*\).*/\1/p' <<<"$out")
+  if [[ -n $n && -n $d && $d -gt 0 ]]; then echo $(( n * 1000000000 / d )); else echo 0; fi
+}
+
+# The new default model goes to .env; Open WebUI and Ollama are recreated.
+set_default_model() {
+  sed -i -e "s/^DEFAULT_MODEL=.*/DEFAULT_MODEL=$1/" -e "s/^OLLAMA_CONTEXT_LENGTH=.*/OLLAMA_CONTEXT_LENGTH=$(pick_ctx "$1")/" "$AI_DIR/.env"
+  dc up -d >>"$LOG_FILE" 2>&1
+  local _
+  for _ in $(seq 1 60); do curl -fsS --max-time 3 http://127.0.0.1:11434/api/version >/dev/null 2>&1 && break; sleep 2; done
+  wait_webui
+}
+
 pull_models() {
   step "$(T "Downloading the model" "Téléchargement du modèle")"
   pull_model "$MODEL"
   local m
   for m in "${EXTRA_MODELS[@]}"; do pull_model "$m"; done
-  # Load it once so the first chat answers at once, and check it really runs.
-  say "  $(T "test answer..." "réponse de test...")"
-  local out
-  out=$(curl -fsS --max-time 600 http://127.0.0.1:11434/api/generate \
-        -d "{\"model\":\"$MODEL\",\"prompt\":\"Reply with one word: ready\",\"stream\":false,\"think\":false,\"options\":{\"num_predict\":8}}" 2>>"$LOG_FILE" \
-        | sed -n 's/.*"response":"\([^"]*\)".*/\1/p') || true
-  if [[ -n $out ]]; then ok "$(T "the model answers" "le modèle répond") : ${out:0:40}"; else warn "$(T "no test answer (the model may need more memory): docker logs ai-ollama-1" "pas de réponse de test (le modèle manque peut-être de mémoire) : docker logs ai-ollama-1")"; fi
+}
+
+# Measure the real speed once Open WebUI has started (its first start keeps the
+# CPU busy), and step down to a lighter model when it misses the target.
+tune_speed() {
+  step "$(T "Speed test" "Test de vitesse")"
+  local tps next tries=0 first=$MODEL
+  wait_webui >/dev/null; sleep 15
+  measure_tps "$MODEL" >/dev/null   # warm-up: loads the model
+  tps=$(measure_tps "$MODEL")
+  (( tps > 0 )) || { warn "$(T "no test answer (the model may need more memory): docker logs ai-ollama-1" "pas de réponse de test (le modèle manque peut-être de mémoire) : docker logs ai-ollama-1")"; return 0; }
+  ok "$(T "the model answers" "le modèle répond") : $MODEL, $tps tokens/s"
+  # Too slow for the target: step down (not when chosen with --model).
+  while (( !MODEL_FROM_USER && SPEED > 0 && tps * 10 < SPEED * 8 && tries < 3 )); do
+    next=$(next_faster "$MODEL") || break
+    warn "$(T "$tps tokens/s is under the $SPEED target: trying $next" "$tps tokens/s, sous l'objectif de $SPEED : essai de $next")"
+    pull_model "$next"
+    docker exec ai-ollama-1 ollama rm "$MODEL" >>"$LOG_FILE" 2>&1 || true
+    MODEL=$next; tries=$(( tries + 1 ))
+    measure_tps "$MODEL" >/dev/null
+    tps=$(measure_tps "$MODEL")
+    ok "$MODEL : $tps tokens/s"
+  done
+  [[ $MODEL == "$first" ]] || set_default_model "$MODEL"
+  MEASURED_TPS=$tps
 }
 
 wait_webui() {
@@ -743,7 +803,7 @@ ${B}$(T "Your AI is ready" "Votre IA est prête")${N}
   $(T "Log in with" "Connectez-vous avec") $ADMIN_EMAIL, $(T "password in" "mot de passe dans") $CRED_FILE
   ${D}(cat $CRED_FILE, $(T "then change it in Settings > Account" "puis changez-le dans Réglages > Compte"))${N}
 
-  $(T "Model" "Modèle")        $MODEL, $(T "context" "contexte") $(sed -n 's/^OLLAMA_CONTEXT_LENGTH=//p' "$AI_DIR/.env") tokens
+  $(T "Model" "Modèle")        $MODEL, ${MEASURED_TPS:-?} tokens/s, $(T "context" "contexte") $(sed -n 's/^OLLAMA_CONTEXT_LENGTH=//p' "$AI_DIR/.env") tokens
   $(T "Local API" "API locale")    http://127.0.0.1:11434 (Ollama), $(T "OpenAI-compatible API with keys" "API compatible OpenAI avec clés") : $url/api
   $(T "Files" "Fichiers")      $AI_DIR
   $(T "Log" "Journal")        $LOG_FILE
@@ -851,6 +911,7 @@ main() {
       pull_models
       wait_webui
       finish_admin
+      tune_speed
       check_https
       install_cli
       report
