@@ -8,7 +8,7 @@ curl -fsSL https://raw.githubusercontent.com/ACL-Cloud/ai-vps-installer/main/ins
 
 Your conversations stay on your server: no API key, no per-message cost, no data sent to a third party.
 
-[Version française](README.fr.md)
+[English](README.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Italiano](README.it.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
 ## See what it would install first
 
@@ -114,7 +114,7 @@ On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
 | `--swap SIZE` | asked under 8 GB | Swap file size |
 | `--plan` | | Show hardware and choice, change nothing |
 | `-y`, `--yes` | | No questions |
-| `--lang en\|fr` | from `$LANG` | Message language |
+| `--lang en\|fr\|de\|es\|it\|pt\|ru` | from `$LANG` | Message language |
 
 ## Requirements
 
@@ -130,7 +130,7 @@ On the server itself, the raw Ollama API is at `http://127.0.0.1:11434`.
 
 **Is a 1B model useful?** For chat, rewriting, summaries, translation, short code questions and n8n automations (classify, extract, reply), yes. For long reasoning, take a bigger model with `--speed 5` or a GPU.
 
-**Which languages does it speak?** The Open WebUI interface follows each user's browser language (more than 50 languages, changeable in Settings > General). The models in the list are multilingual: Gemma 3 covers 140 languages and Qwen 3 119, so they answer in the language you write in. Each release is tested with questions in English, French, Spanish, German, Italian and Portuguese. The installer itself talks English or French (`--lang`).
+**Which languages does it speak?** The Open WebUI interface follows each user's browser language (more than 50 languages, changeable in Settings > General). The models in the list are multilingual: Gemma 3 covers 140 languages and Qwen 3 119, so they answer in the language you write in. Each release is tested with questions in English, French, Spanish, German, Italian and Portuguese. The installer itself speaks English, French, German, Spanish, Italian, Portuguese and Russian: from the server's language or with `--lang`.
 
 **My GPU is not detected.** Install the NVIDIA driver (`nvidia-smi` must work) or ROCm, reboot, and run the installer again: it keeps your settings and switches to the GPU.
 
@@ -148,7 +148,7 @@ Each release is installed on a fresh Debian 13 VM next to [n8n-installer](https:
 
 ## Contributing
 
-The model list is at the top of `install.sh` (`CPU_MODELS`, `GPU_MODELS`, with the MB read per token used for the speed estimate): new open models come out every month, pull requests that update it with measured speeds (`ai-ctl` prints them) are the most useful. Keep `shellcheck` clean and messages in English and French (`T "..." "..."`). Ideas go to [Discussions](https://github.com/ACL-Cloud/ai-vps-installer/discussions).
+The model list is at the top of `install.sh` (`CPU_MODELS`, `GPU_MODELS`, with the MB read per token used for the speed estimate): new open models come out every month, pull requests that update it with measured speeds (`ai-ctl` prints them) are the most useful. Keep `shellcheck` clean and messages in all 7 languages (`T "english" "français" "deutsch" "español" "italiano" "português" "русский"`; English is the fallback when a translation is missing). Ideas go to [Discussions](https://github.com/ACL-Cloud/ai-vps-installer/discussions).
 
 ## Hosting
 
